@@ -1,4 +1,4 @@
-package com.nextvm.app // <-- Match the exact package name in your existing MainActivity.kt
+package com.nextvm.app
 
 import android.animation.ObjectAnimator
 import android.content.Intent
@@ -14,11 +14,12 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import kotlin.random.Random
 
-class TapGameActivity : AppCompatActivity() {
+class TapGameActivity : ComponentActivity() {
 
     private lateinit var scoreText: TextView
     private lateinit var bestText: TextView
@@ -63,12 +64,20 @@ class TapGameActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences("tap_game_prefs", MODE_PRIVATE)
         bestScore = prefs.getInt("best_score", 0)
+        score = savedInstanceState?.getInt(STATE_SCORE, 0) ?: 0
+        bestScore = maxOf(bestScore, savedInstanceState?.getInt(STATE_BEST_SCORE, 0) ?: 0)
+        savedInstanceState?.getIntegerArrayList(STATE_ENTERED_SEQUENCE)?.let {
+            enteredSequence.clear()
+            enteredSequence.addAll(it)
+        }
+        lastTapTime = savedInstanceState?.getLong(STATE_LAST_TAP_TIME, 0L) ?: 0L
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#0D0F1A"))
-            setPadding(48, 64, 48, 64)
+            val horizontalPadding = dp(24)
+            setPadding(horizontalPadding, dp(32), horizontalPadding, dp(32))
         }
 
         val titleText = TextView(this).apply {
@@ -116,10 +125,15 @@ class TapGameActivity : AppCompatActivity() {
             rowCount = 3
             columnCount = 3
             alignmentMode = GridLayout.ALIGN_BOUNDS
+            gravity = Gravity.CENTER
         }
 
         val screenWidth = resources.displayMetrics.widthPixels
-        val tileSize = ((screenWidth - 160) / 3).coerceAtMost(290)
+        val tileMargin = dp(7)
+        val horizontalPadding = dp(24)
+        val tileSize = (
+            (screenWidth - 2 * horizontalPadding - 6 * tileMargin) / 3
+        ).coerceAtLeast(dp(48)).coerceAtMost(dp(290))
 
         for (i in 0 until 9) {
             val tile = FrameLayout(this).apply {
@@ -127,10 +141,12 @@ class TapGameActivity : AppCompatActivity() {
                 val params = GridLayout.LayoutParams().apply {
                     width = tileSize
                     height = tileSize
-                    setMargins(14, 14, 14, 14)
+                    setMargins(tileMargin, tileMargin, tileMargin, tileMargin)
                 }
                 layoutParams = params
                 setOnClickListener { onTileTapped(i) }
+                isFocusable = true
+                contentDescription = "Tile ${i + 1}"
             }
             tiles.add(tile)
             grid.addView(tile)
@@ -140,14 +156,31 @@ class TapGameActivity : AppCompatActivity() {
         root.addView(scoreRow)
         root.addView(statusText)
         root.addView(grid)
-        setContentView(root)
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        }
+        setContentView(scrollView)
 
-        lightRandomTile()
+        scoreText.text = "SCORE: $score"
+        bestText.text = "BEST: $bestScore"
+
+        val restoredActiveTile = savedInstanceState?.getInt(STATE_ACTIVE_TILE, -1) ?: -1
+        isRunning = savedInstanceState?.getBoolean(STATE_IS_RUNNING, false) ?: false
+        if (restoredActiveTile in 0..8) {
+            activeTileIndex = restoredActiveTile
+            val glowColor = neonPalette.random()
+            tiles[activeTileIndex].background =
+                makeTileDrawable(glowColor, Color.WHITE)
+            statusText.text = "Tap the glowing tile to start!"
+        } else {
+            lightRandomTile()
+        }
     }
 
     private fun onTileTapped(index: Int) {
         animateBounce(tiles[index])
-        checkSecretSequence(index)
+        if (checkSecretSequence(index)) return
 
         if (index == activeTileIndex) {
             if (!isRunning) {
@@ -178,7 +211,7 @@ class TapGameActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkSecretSequence(index: Int) {
+    private fun checkSecretSequence(index: Int): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastTapTime > 2500L) {
             enteredSequence.clear()
@@ -195,7 +228,9 @@ class TapGameActivity : AppCompatActivity() {
             isRunning = false
             handler.removeCallbacks(gameLoop)
             openHiddenSpace()
+            return true
         }
+        return false
     }
 
     private fun openHiddenSpace() {
@@ -244,8 +279,48 @@ class TapGameActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_SCORE, score)
+        outState.putInt(STATE_BEST_SCORE, bestScore)
+        outState.putInt(STATE_ACTIVE_TILE, activeTileIndex)
+        outState.putIntegerArrayList(
+            STATE_ENTERED_SEQUENCE,
+            ArrayList(enteredSequence)
+        )
+        outState.putLong(STATE_LAST_TAP_TIME, lastTapTime)
+        outState.putBoolean(STATE_IS_RUNNING, isRunning)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(gameLoop)
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isRunning) {
+            statusText.text = "Keep your streak alive!"
+            handler.postDelayed(gameLoop, 750L)
+        } else if (activeTileIndex in 0..8) {
+            statusText.text = "Tap the glowing tile to start!"
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(gameLoop)
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val STATE_SCORE = "tap_game_score"
+        const val STATE_BEST_SCORE = "tap_game_best_score"
+        const val STATE_ACTIVE_TILE = "tap_game_active_tile"
+        const val STATE_ENTERED_SEQUENCE = "tap_game_entered_sequence"
+        const val STATE_LAST_TAP_TIME = "tap_game_last_tap_time"
+        const val STATE_IS_RUNNING = "tap_game_is_running"
     }
 }

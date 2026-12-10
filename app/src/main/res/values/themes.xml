@@ -7,6 +7,10 @@
         <item name="android:colorAccent">#FF6366F1</item>
         <item name="android:statusBarColor">#FF0F0F23</item>
         <item name="android:navigationBarColor">#FF0F0F23</item>
-        <item name="android:windowBackground">#FFFAFBFF</item>
+        <item name="android:windowBackground">#FF0D0F1A</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">sans-serif</item>
     </style>
 </resources>

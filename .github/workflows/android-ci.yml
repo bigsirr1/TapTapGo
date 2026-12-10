@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 concurrency:
   group: build-${{ github.ref }}
@@ -47,6 +48,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build debug APK
+        id: build_apk
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Run lint
@@ -54,7 +56,7 @@ jobs:
         run: ./gradlew lint --no-daemon
 
       - name: Upload build artifacts
-        if: success()
+        if: always() && steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: debug-apk

@@ -41,7 +41,6 @@
             android:value="243431006" />
 
         <!-- === MAIN ACTIVITY === -->
-                 <!-- === MAIN ACTIVITY === -->
         <activity
             android:name=".MainActivity"
             android:exported="false"
@@ -51,8 +50,10 @@
         <activity
             android:name=".TapGameActivity"
             android:exported="true"
-            android:label="Chroma Tap"
-            android:theme="@style/Theme.AppCompat.NoActionBar">
+            android:label="@string/title_chroma_tap"
+            android:theme="@style/Theme.NEXTVM"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
