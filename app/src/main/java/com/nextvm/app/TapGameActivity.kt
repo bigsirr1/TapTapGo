@@ -1,4 +1,4 @@
-package com.nextvm.secondspace // <-- Match the exact package name in your existing MainActivity.kt
+package com.nextvm.app // <-- Match the exact package name in your existing MainActivity.kt
 
 import android.animation.ObjectAnimator
 import android.content.Intent
