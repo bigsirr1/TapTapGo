@@ -41,15 +41,26 @@
             android:value="243431006" />
 
         <!-- === MAIN ACTIVITY === -->
+                 <!-- === MAIN ACTIVITY === -->
         <activity
             android:name=".MainActivity"
+            android:exported="false"
+            android:theme="@style/Theme.NEXTVM" />
+
+        <!-- === TAP GAME LAUNCHER === -->
+        <activity
+            android:name=".TapGameActivity"
             android:exported="true"
-            android:theme="@style/Theme.NEXTVM">
+            android:label="Chroma Tap"
+            android:theme="@style/Theme.AppCompat.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- === VIRTUAL ENGINE SERVICE === -->
+
 
         <!-- === VIRTUAL ENGINE SERVICE === -->
         <service
