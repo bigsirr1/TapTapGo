@@ -41,4 +41,5 @@ dependencies {
     // Compose runtime (required by kotlin.compose plugin)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
+    testImplementation(libs.junit)
 }

@@ -330,6 +330,7 @@ class VirtualEngine @Inject constructor(
         ensureInitialized()
 
         Timber.tag(TAG).i("Installing APK: $apkPath")
+        var allocatedProcessSlot = -1
 
         try {
             // 1. Parse APK using Android 16 framework parser
@@ -394,6 +395,7 @@ class VirtualEngine @Inject constructor(
             if (slot < 0) {
                 return VmResult.Error("No free process slots available (max: ${VirtualConstants.MAX_PROCESS_SLOTS})")
             }
+            allocatedProcessSlot = slot
 
             // 7. Main launcher activity (already found during parsing)
             val mainActivity = parseResult.mainActivity
@@ -488,11 +490,15 @@ class VirtualEngine @Inject constructor(
             val current = _installedApps.value.toMutableList()
             current.add(virtualApp)
             _installedApps.value = current
+            allocatedProcessSlot = -1
 
             Timber.tag(TAG).i("App installed: ${virtualApp.appName} (${virtualApp.instanceId})")
             return VmResult.Success(virtualApp)
 
         } catch (e: Exception) {
+            if (allocatedProcessSlot >= 0) {
+                processManager.releaseSlot(allocatedProcessSlot)
+            }
             Timber.tag(TAG).e(e, "Failed to install APK: $apkPath")
             return VmResult.Error("Installation failed: ${e.message}", e)
         }
@@ -508,6 +514,8 @@ class VirtualEngine @Inject constructor(
             ?: return VmResult.Error("App not found: $instanceId")
 
         Timber.tag(TAG).i("Launching: ${app.appName} (${app.instanceId})")
+        val wasRunning = runningApps.containsKey(instanceId)
+        var launchAccepted = false
         var allocatedStub: String? = null
 
         try {
@@ -585,13 +593,6 @@ class VirtualEngine @Inject constructor(
             // 8.5: Install any deferred service proxies (e.g., NotificationManager)
             systemServiceProxyManager.installDeferredProxies()
 
-            // 9. Mark as launched in VPMS
-            serviceManager.packageManager.markAsLaunched(app.packageName)
-
-            // 10. Update app state
-            updateAppState(instanceId) { it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis()) }
-            setRunningMarker(instanceId, true)
-
             // 10.5: Drain any FCM messages that arrived while the app was offline.
             // These are queued by NextVmFcmService when the target instance wasn't running.
             try {
@@ -610,15 +611,20 @@ class VirtualEngine @Inject constructor(
 
             // 11. Launch via real system (it sees a valid stub component)
             context.startActivity(intent)
+            launchAccepted = true
 
             // Track the app only after Android accepted the launch request.
             runningApps[instanceId] = app.processSlot
+            serviceManager.packageManager.markAsLaunched(app.packageName)
+            updateAppState(instanceId) { it.copy(isRunning = true, lastLaunchedAt = System.currentTimeMillis()) }
+            setRunningMarker(instanceId, true)
             Timber.tag(TAG).i("Launched: ${app.appName} via stub $stubClass (launchMode=$launchMode)")
             return VmResult.Success(Unit)
 
         } catch (e: Exception) {
-            allocatedStub?.let(stubRegistry::releaseStub)
-            runningApps.remove(instanceId)
+            if (!wasRunning && !launchAccepted) {
+                allocatedStub?.let(stubRegistry::releaseStub)
+            }
             Timber.tag(TAG).e(e, "Failed to launch: ${app.appName}")
             return VmResult.Error("Launch failed: ${e.message}", e)
         }
@@ -1102,6 +1108,7 @@ class VirtualEngine @Inject constructor(
 
         val apps = mutableListOf<VirtualApp>()
         appsDir.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
+            var allocatedSlot = -1
             try {
                 val json = file.readText()
                 val app = parseAppJson(json)
@@ -1130,11 +1137,11 @@ class VirtualEngine @Inject constructor(
                     check(slot >= 0) {
                         "No process slot available while restoring ${appWithIcon.packageName}"
                     }
+                    allocatedSlot = slot
                     if (appWithIcon.processSlot != slot) {
                         appWithIcon = appWithIcon.copy(processSlot = slot)
                         saveVirtualApp(appWithIcon)
                     }
-                    apps.add(appWithIcon)
 
                     // Re-register in VPMS on load (lightweight, from disk)
                     serviceManager.packageManager.registerPackageFromDisk(appWithIcon)
@@ -1151,8 +1158,13 @@ class VirtualEngine @Inject constructor(
                     if (::binderProxyManager.isInitialized) {
                         binderProxyManager.registerVirtualApp(appWithIcon)
                     }
+                    apps.add(appWithIcon)
+                    allocatedSlot = -1
                 }
             } catch (e: Exception) {
+                if (allocatedSlot >= 0) {
+                    processManager.releaseSlot(allocatedSlot)
+                }
                 Timber.tag(TAG).e(e, "Failed to load app from: ${file.name}")
             }
         }

@@ -34,6 +34,7 @@ class VirtualProcessManager(
      * @param instanceId The app instance to assign
      * @return Slot index (0+) on success, -1 if no free slots
      */
+    @Synchronized
     fun allocateSlot(instanceId: String): Int {
         // Check if already allocated
         val existing = slots.indexOfFirst { it.assignedInstanceId == instanceId }
@@ -61,6 +62,7 @@ class VirtualProcessManager(
     /**
      * Release a process slot.
      */
+    @Synchronized
     fun releaseSlot(slotIndex: Int) {
         if (slotIndex < 0 || slotIndex >= maxSlots) return
         val old = slots[slotIndex]
@@ -74,6 +76,7 @@ class VirtualProcessManager(
     /**
      * Release a slot by instance ID.
      */
+    @Synchronized
     fun releaseSlotForInstance(instanceId: String) {
         val index = slots.indexOfFirst { it.assignedInstanceId == instanceId }
         if (index >= 0) releaseSlot(index)
@@ -82,18 +85,21 @@ class VirtualProcessManager(
     /**
      * Get the slot index for an instance ID.
      */
+    @Synchronized
     fun getSlotForInstance(instanceId: String): Int =
         slots.indexOfFirst { it.assignedInstanceId == instanceId }
 
     /**
      * Get the instance ID for a slot.
      */
+    @Synchronized
     fun getInstanceForSlot(slotIndex: Int): String? =
         if (slotIndex in 0 until maxSlots) slots[slotIndex].assignedInstanceId else null
 
     /**
      * Set the PID for a slot (when process actually starts).
      */
+    @Synchronized
     fun setSlotPid(slotIndex: Int, pid: Int) {
         if (slotIndex in 0 until maxSlots) {
             slots[slotIndex] = slots[slotIndex].copy(pid = pid)
@@ -103,21 +109,25 @@ class VirtualProcessManager(
     /**
      * Get the slot for a PID.
      */
+    @Synchronized
     fun getSlotForPid(pid: Int): Int =
         slots.indexOfFirst { it.pid == pid }
 
     /**
      * Get count of occupied slots.
      */
+    @Synchronized
     fun getOccupiedCount(): Int = slots.count { it.isOccupied }
 
     /**
      * Get count of free slots.
      */
+    @Synchronized
     fun getFreeCount(): Int = slots.count { !it.isOccupied }
 
     /**
      * Get all slot info.
      */
+    @Synchronized
     fun getAllSlots(): List<ProcessSlot> = slots.toList()
 }

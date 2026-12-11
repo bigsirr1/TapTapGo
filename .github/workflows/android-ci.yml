@@ -47,9 +47,9 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build debug APK
+      - name: Build debug and minified release APKs and run unit tests
         id: build_apk
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug :app:assembleRelease testDebugUnitTest --no-daemon --stacktrace
 
       - name: Run lint
         if: always()
@@ -59,8 +59,10 @@ jobs:
         if: always() && steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: android-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           retention-days: 7
 
       - name: Upload lint reports
