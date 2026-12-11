@@ -27,6 +27,7 @@ class StubRegistry {
 
     // Track which stubs are currently in use (class name -> true)
     private val inUseStubs = mutableSetOf<String>()
+    private val stubsByLaunchKey = mutableMapOf<String, String>()
 
     init {
         buildSlotMappings()
@@ -37,13 +38,22 @@ class StubRegistry {
      *
      * @param slot Process slot index (0, 1, 2...)
      * @param launchMode Android launch mode: "standard", "singleTop", "singleTask", "singleInstance"
+     * @param launchKey Stable identity for reusing a stub on retries/relaunches
      * @return Fully qualified stub class name, or null if no slot available
      */
-    fun resolveStub(slot: Int, launchMode: String): String? {
+    @Synchronized
+    fun resolveStub(slot: Int, launchMode: String, launchKey: String? = null): String? {
         val mapping = slots[slot]
         if (mapping == null) {
             Timber.tag(TAG).e("No stub mapping for slot $slot")
             return null
+        }
+
+        if (launchKey != null) {
+            stubsByLaunchKey[launchKey]?.takeIf { it in inUseStubs }?.let { existing ->
+                Timber.tag(TAG).d("Reusing stub: $existing (slot=$slot, key=$launchKey)")
+                return existing
+            }
         }
 
         val candidates = when (launchMode) {
@@ -56,6 +66,9 @@ class StubRegistry {
         val available = candidates.firstOrNull { it !in inUseStubs }
         if (available != null) {
             inUseStubs.add(available)
+            if (launchKey != null) {
+                stubsByLaunchKey[launchKey] = available
+            }
             Timber.tag(TAG).d("Resolved stub: $available (slot=$slot, mode=$launchMode)")
         } else {
             Timber.tag(TAG).w("No available $launchMode stubs for slot $slot")
@@ -66,6 +79,7 @@ class StubRegistry {
     /**
      * Resolve a stub Service for the given process slot.
      */
+    @Synchronized
     fun resolveServiceStub(slot: Int): String? {
         val mapping = slots[slot] ?: return null
         return mapping.stubServices.firstOrNull { it !in inUseStubs }?.also {
@@ -76,6 +90,7 @@ class StubRegistry {
     /**
      * Resolve a stub ContentProvider for the given process slot.
      */
+    @Synchronized
     fun resolveProviderStub(slot: Int): String? {
         val mapping = slots[slot] ?: return null
         return mapping.stubProviders.firstOrNull { it !in inUseStubs }?.also {
@@ -86,17 +101,22 @@ class StubRegistry {
     /**
      * Release a stub back to the pool.
      */
+    @Synchronized
     fun releaseStub(stubClassName: String) {
         inUseStubs.remove(stubClassName)
+        stubsByLaunchKey.entries.removeAll { it.value == stubClassName }
         Timber.tag(TAG).d("Released stub: $stubClassName")
     }
 
     /**
      * Release all stubs for a given process slot.
      */
+    @Synchronized
     fun releaseAllStubsForSlot(slot: Int) {
         val mapping = slots[slot] ?: return
-        mapping.allComponents().forEach { inUseStubs.remove(it) }
+        val slotComponents = mapping.allComponents().toSet()
+        inUseStubs.removeAll(slotComponents)
+        stubsByLaunchKey.entries.removeAll { it.value in slotComponents }
         Timber.tag(TAG).d("Released all stubs for slot $slot")
     }
 

@@ -508,6 +508,7 @@ class VirtualEngine @Inject constructor(
             ?: return VmResult.Error("App not found: $instanceId")
 
         Timber.tag(TAG).i("Launching: ${app.appName} (${app.instanceId})")
+        var allocatedStub: String? = null
 
         try {
             // 1. Find main activity (from VPMS, the real service)
@@ -529,8 +530,10 @@ class VirtualEngine @Inject constructor(
             // 3. Resolve stub class based on launch mode
             val stubClass = stubRegistry.resolveStub(
                 slot = app.processSlot,
-                launchMode = launchMode
+                launchMode = launchMode,
+                launchKey = "${app.instanceId}:$mainActivity:$launchMode"
             ) ?: return VmResult.Error("No available stub for process slot ${app.processSlot}")
+            allocatedStub = stubClass
 
             // 4. Build the swapped intent
             val intent = Intent().apply {
@@ -572,9 +575,6 @@ class VirtualEngine @Inject constructor(
                 launchMode = launchModeInt
             )
 
-            // 8. Register in running apps
-            runningApps[instanceId] = app.processSlot
-
             // 8.3: Activate external storage hooks for this instance.
             // This redirects Environment.getExternalStorageDirectory() and
             // file I/O paths (/sdcard/, /storage/emulated/0/) to the sandbox.
@@ -611,10 +611,14 @@ class VirtualEngine @Inject constructor(
             // 11. Launch via real system (it sees a valid stub component)
             context.startActivity(intent)
 
+            // Track the app only after Android accepted the launch request.
+            runningApps[instanceId] = app.processSlot
             Timber.tag(TAG).i("Launched: ${app.appName} via stub $stubClass (launchMode=$launchMode)")
             return VmResult.Success(Unit)
 
         } catch (e: Exception) {
+            allocatedStub?.let(stubRegistry::releaseStub)
+            runningApps.remove(instanceId)
             Timber.tag(TAG).e(e, "Failed to launch: ${app.appName}")
             return VmResult.Error("Launch failed: ${e.message}", e)
         }
@@ -625,10 +629,10 @@ class VirtualEngine @Inject constructor(
      */
     fun stopApp(instanceId: String): VmResult<Unit> {
         val slot = runningApps.remove(instanceId)
+        val appSlot = slot ?: findApp(instanceId)?.processSlot
         if (slot != null) {
             // Kill process in VAMS (takes instanceId, not slot)
             serviceManager.activityManager.killProcess(instanceId)
-            processManager.releaseSlot(slot)
             classLoaders.remove(instanceId)
             val pkg = findApp(instanceId)?.packageName ?: instanceId.substringBefore('_')
             GuestClassLoaderRegistry.unregister(pkg, instanceId)
@@ -648,6 +652,9 @@ class VirtualEngine @Inject constructor(
             updateAppState(instanceId) { it.copy(isRunning = false) }
             setRunningMarker(instanceId, false)
             Timber.tag(TAG).i("Stopped app: $instanceId")
+        }
+        if (appSlot != null && appSlot >= 0) {
+            stubRegistry.releaseAllStubsForSlot(appSlot)
         }
         return VmResult.Success(Unit)
     }
@@ -1119,8 +1126,15 @@ class VirtualEngine @Inject constructor(
                         saveVirtualApp(appWithIcon)
                     }
 
+                    val slot = processManager.allocateSlot(appWithIcon.instanceId)
+                    check(slot >= 0) {
+                        "No process slot available while restoring ${appWithIcon.packageName}"
+                    }
+                    if (appWithIcon.processSlot != slot) {
+                        appWithIcon = appWithIcon.copy(processSlot = slot)
+                        saveVirtualApp(appWithIcon)
+                    }
                     apps.add(appWithIcon)
-                    processManager.allocateSlot(appWithIcon.instanceId)
 
                     // Re-register in VPMS on load (lightweight, from disk)
                     serviceManager.packageManager.registerPackageFromDisk(appWithIcon)
