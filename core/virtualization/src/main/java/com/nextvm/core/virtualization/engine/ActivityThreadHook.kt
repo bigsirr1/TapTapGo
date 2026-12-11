@@ -909,8 +909,34 @@ class ActivityThreadHook(
      * ClassNotFoundException occurs (the alias class doesn't exist).
      */
     internal fun resolveActivityClassForLaunch(className: String): String {
-        val packageName = lastLaunchPackageName ?: return className
-        return engine.resolveActivityAlias(packageName, className)
+        return resolveActivityClassForLaunch(className, lastLaunchPackageName)
+    }
+
+    internal fun resolveActivityClassForLaunch(className: String, packageName: String?): String {
+        return packageName?.let { engine.resolveActivityAlias(it, className) } ?: className
+    }
+
+    internal fun isStubActivityClass(className: String): Boolean =
+        stubRegistry.isStubComponent(className)
+
+    internal fun prepareGuestActivityForInstrumentation(
+        instanceId: String,
+        packageName: String,
+        apkPath: String
+    ): ClassLoader {
+        val waitStart = System.currentTimeMillis()
+        while (engine.getEngineStatus() != com.nextvm.core.model.EngineStatus.READY) {
+            if (System.currentTimeMillis() - waitStart > 10_000) {
+                throw IllegalStateException(
+                    "Virtual engine did not become ready before launching $packageName"
+                )
+            }
+            Thread.sleep(50)
+        }
+
+        val classLoader = engine.getOrCreateClassLoader(instanceId, apkPath)
+        engine.ensureGuestApplicationBooted(instanceId, packageName, apkPath)
+        return classLoader
     }
 
     /**
@@ -1419,25 +1445,51 @@ class NextVmInstrumentation(
         if (className != null) {
             // FIX 1: Extract from intent extras directly — immune to race conditions
             // on volatile fields. The intent still carries all NEXTVM extras at this point.
+            val targetComponent = intent?.getParcelableExtra(VirtualIntentExtras.TARGET_COMPONENT) as? ComponentName
             val packageName = intent?.getStringExtra(VirtualIntentExtras.TARGET_PACKAGE)
+                ?: targetComponent?.packageName
                 ?: hook.lastLaunchPackageName
             val instanceId = intent?.getStringExtra(VirtualIntentExtras.INSTANCE_ID)
                 ?: hook.lastLaunchInstanceId
-
-            // Resolve activity-alias to real class name
-            val resolvedClassName = hook.resolveActivityClassForLaunch(className)
-            if (resolvedClassName != className) {
-                Timber.tag(TAG).i("newActivity: resolved alias $className → $resolvedClassName")
+            val apkPath = intent?.getStringExtra(VirtualIntentExtras.APK_PATH)
+                ?: hook.lastLaunchApkPath
+            val isStubLaunch = hook.isStubActivityClass(className)
+            val targetActivity = intent?.getStringExtra(VirtualIntentExtras.TARGET_ACTIVITY)
+                ?: targetComponent?.className
+            val launchClassName = if (isStubLaunch && targetActivity != null) {
+                if (packageName != null && targetActivity.isNotEmpty()) {
+                    intent?.component = ComponentName(packageName, targetActivity)
+                }
+                targetActivity
+            } else {
+                className
             }
 
-            val classNamesToTry = if (resolvedClassName != className) {
-                listOf(resolvedClassName, className)
+            // Resolve activity-alias to real class name
+            val resolvedClassName = hook.resolveActivityClassForLaunch(launchClassName, packageName)
+            if (resolvedClassName != launchClassName) {
+                Timber.tag(TAG).i("newActivity: resolved alias $launchClassName → $resolvedClassName")
+            }
+
+            val classNamesToTry = if (resolvedClassName != launchClassName) {
+                listOf(resolvedClassName, launchClassName)
             } else {
-                listOf(className)
+                listOf(launchClassName)
             }
 
             // Collect candidate ClassLoaders in priority order
             val candidateLoaders = mutableListOf<Pair<String, ClassLoader>>()
+
+            // If the transaction hook did not swap ActivityInfo, use the guest target
+            // carried by the stub intent rather than instantiating the blank host stub.
+            if (isStubLaunch && targetActivity != null && instanceId != null && packageName != null && apkPath != null) {
+                val guestLoader = hook.prepareGuestActivityForInstrumentation(
+                    instanceId = instanceId,
+                    packageName = packageName,
+                    apkPath = apkPath
+                )
+                candidateLoaders.add("stub intent" to guestLoader)
+            }
 
             // 1. Registry by instanceId (most specific)
             if (instanceId != null) {
@@ -1508,12 +1560,22 @@ class NextVmInstrumentation(
                 }
             }
 
-            Timber.tag(TAG).w("All ClassLoader strategies failed for $className (resolved: $resolvedClassName)")
+            Timber.tag(TAG).w("All ClassLoader strategies failed for $launchClassName (resolved: $resolvedClassName)")
         }
 
         // Final fallback: use the base Instrumentation with resolved name
         val fallbackName = if (className != null) {
-            hook.resolveActivityClassForLaunch(className).takeIf { it != className } ?: className
+            val targetComponent = intent?.getParcelableExtra(VirtualIntentExtras.TARGET_COMPONENT) as? ComponentName
+            val packageName = intent?.getStringExtra(VirtualIntentExtras.TARGET_PACKAGE)
+                ?: targetComponent?.packageName
+            val targetActivity = intent?.getStringExtra(VirtualIntentExtras.TARGET_ACTIVITY)
+                ?: targetComponent?.className
+            val launchName = if (hook.isStubActivityClass(className) && targetActivity != null) {
+                targetActivity
+            } else {
+                className
+            }
+            hook.resolveActivityClassForLaunch(launchName, packageName).takeIf { it != launchName } ?: launchName
         } else {
             className
         }
