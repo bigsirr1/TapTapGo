@@ -27,6 +27,7 @@ class BinderProxyManager(private val context: Context) {
     }
 
     private var amProxy: ActivityManagerProxy? = null
+    private var atmProxy: ActivityManagerProxy? = null
     private var pmProxy: PackageManagerProxy? = null
 
     // Virtual app registry (package name -> VirtualApp)
@@ -40,6 +41,7 @@ class BinderProxyManager(private val context: Context) {
         Timber.tag(TAG).i("Installing Binder proxies...")
 
         installActivityManagerProxy()
+        installActivityTaskManagerProxy()
         installPackageManagerProxy()
 
         Timber.tag(TAG).i("All Binder proxies installed")
@@ -54,6 +56,7 @@ class BinderProxyManager(private val context: Context) {
         virtualApps[app.packageName] = app
         pmProxy?.registerApp(app)
         amProxy?.registerApp(app)
+        atmProxy?.registerApp(app)
         Timber.tag(TAG).d("Registered virtual app: ${app.packageName}")
     }
 
@@ -64,6 +67,7 @@ class BinderProxyManager(private val context: Context) {
         virtualApps.remove(packageName)
         pmProxy?.unregisterApp(packageName)
         amProxy?.unregisterApp(packageName)
+        atmProxy?.unregisterApp(packageName)
         Timber.tag(TAG).d("Unregistered virtual app: $packageName")
     }
 
@@ -80,6 +84,7 @@ class BinderProxyManager(private val context: Context) {
      */
     fun setGmsRouter(router: GmsServiceRouter) {
         amProxy?.setGmsRouter(router)
+        atmProxy?.setGmsRouter(router)
         pmProxy?.setGmsRouter(router)
     }
 
@@ -141,6 +146,45 @@ class BinderProxyManager(private val context: Context) {
 
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Failed to install IActivityManager proxy")
+        }
+    }
+
+    /**
+     * Install the IActivityTaskManager proxy used by modern Android activity launches.
+     * Context.startActivity() and Activity.startActivityForResult() reach this service
+     * directly on current Android versions, bypassing IActivityManager.
+     */
+    private fun installActivityTaskManagerProxy() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+
+        try {
+            val atmClass = Class.forName("android.app.ActivityTaskManager")
+            val singletonField = atmClass.getDeclaredField("IActivityTaskManagerSingleton")
+            singletonField.isAccessible = true
+            val singleton = singletonField.get(null)
+                ?: throw IllegalStateException("IActivityTaskManagerSingleton is null")
+
+            val singletonClass = Class.forName("android.util.Singleton")
+            val instanceField = singletonClass.getDeclaredField("mInstance")
+            instanceField.isAccessible = true
+
+            val getMethod = singletonClass.getDeclaredMethod("get")
+            getMethod.isAccessible = true
+            val originalAtm = getMethod.invoke(singleton)
+                ?: throw IllegalStateException("IActivityTaskManager original instance is null")
+
+            atmProxy = ActivityManagerProxy(originalAtm, context)
+            val iatmClass = Class.forName("android.app.IActivityTaskManager")
+            val proxy = Proxy.newProxyInstance(
+                iatmClass.classLoader,
+                arrayOf(iatmClass),
+                atmProxy!!
+            )
+            instanceField.set(singleton, proxy)
+
+            Timber.tag(TAG).i("IActivityTaskManager proxy installed")
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Failed to install IActivityTaskManager proxy")
         }
     }
 

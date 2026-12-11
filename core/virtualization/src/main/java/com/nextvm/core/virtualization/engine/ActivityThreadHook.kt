@@ -352,9 +352,12 @@ class ActivityThreadHook(
             val intent = intentField?.get(item) as? Intent ?: return false
 
             // Check if this is a NEXTVM stub launch
+            val targetComponent = intent.getParcelableExtra(VirtualIntentExtras.TARGET_COMPONENT) as? ComponentName
             val targetPackage = intent.getStringExtra(VirtualIntentExtras.TARGET_PACKAGE)
+                ?: targetComponent?.packageName
                 ?: return false
             val rawTargetActivity = intent.getStringExtra(VirtualIntentExtras.TARGET_ACTIVITY)
+                ?: targetComponent?.className
                 ?: return false
             val instanceId = intent.getStringExtra(VirtualIntentExtras.INSTANCE_ID)
                 ?: return false

@@ -14,7 +14,7 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 
 /**
- * ActivityManagerProxy — Intercepts all IActivityManager IPC calls.
+ * ActivityManagerProxy — Intercepts activity-manager IPC calls.
  *
  * Based on Android 16 IActivityManager.aidl analysis:
  * - startActivity: Swap guest Intent with stub Intent
@@ -103,8 +103,7 @@ class ActivityManagerProxy(
 
         return try {
             when (methodName) {
-                "startActivity" -> handleStartActivity(method, args)
-                "startActivityAsUser" -> handleStartActivity(method, args)
+                inActivityLaunchFamily(methodName) -> handleStartActivity(method, args)
                 "startService" -> handleStartService(method, args)
                 "stopService" -> handleStopService(method, args)
                 "bindService" -> handleBindServiceCommon(method, args, callingPackageIndex = 6)
@@ -147,6 +146,13 @@ class ActivityManagerProxy(
         }
     }
 
+    private fun inActivityLaunchFamily(methodName: String): Boolean =
+        methodName.startsWith("startActivity") ||
+            methodName.startsWith("startActivities") ||
+            methodName == "startVoiceActivity" ||
+            methodName == "startAssistantActivity" ||
+            methodName == "startNextMatchingActivity"
+
     /**
      * Handle startActivity — THE most critical interception.
      *
@@ -160,90 +166,92 @@ class ActivityManagerProxy(
     private fun handleStartActivity(method: Method, args: Array<out Any>?): Any? {
         if (args == null) return invokeOriginal(method, args)
 
-        val intentIndex = args.indexOfFirst { it is Intent }
-        if (intentIndex < 0) return invokeOriginal(method, args)
+        val launchIndex = args.indexOfFirst { it is Intent || it is Array<*> && it.all { item -> item is Intent } }
+        if (launchIndex < 0) return invokeOriginal(method, args)
+        val newArgs = args.clone() as Array<Any?>
+        val intents = when (val launchValue = args[launchIndex]) {
+            is Intent -> listOf(launchValue)
+            is Array<*> -> launchValue.filterIsInstance<Intent>()
+            else -> emptyList()
+        }
+        if (intents.isEmpty()) return invokeOriginal(method, args)
+        val intent = intents.first()
 
-        val intent = args[intentIndex] as Intent
-
-        // ---- Permission Settings Intent Interception ----
-        // When a guest app tries to open Settings for special permission granting
-        // (e.g., "All file access", overlay, notification, etc.), intercept it
-        // and return a fake success result. The virtual permission system already
-        // auto-grants everything, so there's nothing to actually configure.
         val action = intent.action
-        if (action != null && action in PERMISSION_SETTINGS_ACTIONS) {
-            Timber.tag(TAG).i("Intercepted permission Settings intent: $action — auto-granted in VM")
-            // Return 0 (ActivityManager.START_SUCCESS) to the caller.
-            // The guest app thinks the Settings activity started, but nothing opens.
-            // Since our VirtualPermissionManager already grants everything,
-            // when the app checks the permission status afterward, it will see GRANTED.
-            return 0 // START_SUCCESS
-        }
+        if (args[launchIndex] is Intent && method.returnType == Int::class.javaPrimitiveType) {
+            // Permission dialogs are already granted by the virtual permission manager.
+            if (action != null && action in PERMISSION_SETTINGS_ACTIONS) {
+                Timber.tag(TAG).i("Intercepted permission Settings intent: $action — auto-granted in VM")
+                return 0 // START_SUCCESS
+            }
 
-        // Also intercept intents targeting the system PermissionController or PackageInstaller
-        // These handle runtime permission dialogs (requestPermissions)
-        val targetComponent = intent.component
-        val targetPkg = targetComponent?.packageName ?: intent.`package` ?: ""
-        if (targetPkg.contains("permissioncontroller") ||
-            targetPkg.contains("packageinstaller") ||
-            (targetPkg.contains("permission") && action?.contains("REQUEST_PERMISSIONS") == true)) {
-            Timber.tag(TAG).i("Intercepted PermissionController/PackageInstaller intent ($targetPkg) — auto-granted in VM")
-            return 0 // START_SUCCESS
-        }
+            val targetComponent = intent.component
+            val targetPkg = targetComponent?.packageName ?: intent.`package` ?: ""
+            if (targetPkg.contains("permissioncontroller") ||
+                targetPkg.contains("packageinstaller") ||
+                (targetPkg.contains("permission") && action?.contains("REQUEST_PERMISSIONS") == true)) {
+                Timber.tag(TAG).i("Intercepted PermissionController/PackageInstaller intent ($targetPkg) — auto-granted in VM")
+                return 0 // START_SUCCESS
+            }
 
-        // Also catch generic Settings intents with package-specific URIs
-        // (e.g., Settings.ACTION_APPLICATION_DETAILS_SETTINGS with "package:com.foo")
-        if (action != null && intent.data?.scheme == "package") {
-            val settingsPkg = intent.data?.schemeSpecificPart
-            if (settingsPkg != null && virtualApps.containsKey(settingsPkg)) {
-                if (action.contains("settings", ignoreCase = true) ||
-                    action.contains("permission", ignoreCase = true) ||
-                    action.contains("manage", ignoreCase = true)) {
-                    Timber.tag(TAG).i("Intercepted package Settings intent for virtual app $settingsPkg: $action")
-                    return 0 // START_SUCCESS
+            if (action != null && intent.data?.scheme == "package") {
+                val settingsPkg = intent.data?.schemeSpecificPart
+                if (settingsPkg != null && virtualApps.containsKey(settingsPkg)) {
+                    if (action.contains("settings", ignoreCase = true) ||
+                        action.contains("permission", ignoreCase = true) ||
+                        action.contains("manage", ignoreCase = true)) {
+                        Timber.tag(TAG).i("Intercepted package Settings intent for virtual app $settingsPkg: $action")
+                        return 0 // START_SUCCESS
+                    }
                 }
             }
         }
 
         // If this already has NEXTVM extras, it's our own stub launch — pass through
-        if (intent.hasExtra(VirtualIntentExtras.TARGET_PACKAGE)) {
+        if (args[launchIndex] is Intent && intent.hasExtra(VirtualIntentExtras.TARGET_PACKAGE)) {
             return invokeOriginal(method, args)
         }
 
         // FIX: Replace callingPackage (args[1]) with host package.
         // Android 16 AIDL: startActivity(IApplicationThread, String callingPackage, Intent, ...)
         // The system server checks callingPackage against the caller's UID.
-        val newArgs = args.clone() as Array<Any?>
         if (args.size >= 3 && args[1] is String && args[1] != hostPackage) {
             Timber.tag(TAG).d("startActivity: replacing callingPackage '${args[1]}' → '$hostPackage'")
             newArgs[1] = hostPackage
         }
 
         // Check if target is a virtual app
-        val resolvedTargetPkg = intent.component?.packageName ?: intent.`package`
-        if (resolvedTargetPkg != null && virtualApps.containsKey(resolvedTargetPkg)) {
-            val app = virtualApps[resolvedTargetPkg]!!
-            val targetClass = intent.component?.className ?: app.mainActivity
-
-            if (targetClass != null) {
-                Timber.tag(TAG).d("Intercepting startActivity: $resolvedTargetPkg/$targetClass")
-
-                // Create new Intent pointing to stub
-                val newIntent = Intent(intent).apply {
-                    setClassName(hostPackage, getStubForApp(app))
-                    putExtra(VirtualIntentExtras.TARGET_PACKAGE, resolvedTargetPkg)
-                    putExtra(VirtualIntentExtras.TARGET_ACTIVITY, targetClass)
-                    putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
-                    putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
-                    putExtra(VirtualIntentExtras.PROCESS_SLOT, app.processSlot)
-                }
-
-                newArgs[intentIndex] = newIntent
-                return method.invoke(original, *newArgs)
-            }
+        val rewritten = intents.map { candidate -> rewriteVirtualActivityIntent(candidate) ?: candidate }
+        if (rewritten.indices.none { rewritten[it] !== intents[it] }) {
+            return method.invoke(original, *newArgs)
         }
 
+        newArgs[launchIndex] = if (args[launchIndex] is Intent) {
+            rewritten.first()
+        } else {
+            rewritten.toTypedArray()
+        }
         return method.invoke(original, *newArgs)
+    }
+
+    private fun rewriteVirtualActivityIntent(intent: Intent): Intent? {
+        if (intent.hasExtra(VirtualIntentExtras.TARGET_PACKAGE)) return null
+
+        val targetComponent = intent.component
+        val targetPackage = targetComponent?.packageName ?: intent.`package` ?: return null
+        val app = virtualApps[targetPackage] ?: return null
+        val targetClass = targetComponent?.className ?: app.mainActivity ?: return null
+
+        Timber.tag(TAG).d("Intercepting startActivity: $targetPackage/$targetClass")
+        return Intent(intent).apply {
+            setClassName(hostPackage, getStubForApp(app))
+            putExtra(VirtualIntentExtras.TARGET_PACKAGE, targetPackage)
+            putExtra(VirtualIntentExtras.TARGET_ACTIVITY, targetClass)
+            putExtra(VirtualIntentExtras.TARGET_COMPONENT, targetComponent ?: android.content.ComponentName(targetPackage, targetClass))
+            putExtra(VirtualIntentExtras.INSTANCE_ID, app.instanceId)
+            putExtra(VirtualIntentExtras.APK_PATH, app.apkPath)
+            putExtra(VirtualIntentExtras.PROCESS_SLOT, app.processSlot)
+        }
     }
 
     /**

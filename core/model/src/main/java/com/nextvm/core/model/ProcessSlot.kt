@@ -41,6 +41,7 @@ data class StubMapping(
 object VirtualIntentExtras {
     const val TARGET_PACKAGE = "_nextvm_target_pkg"
     const val TARGET_ACTIVITY = "_nextvm_target_activity"
+    const val TARGET_COMPONENT = "_nextvm_target_component"
     const val TARGET_SERVICE = "_nextvm_target_service"
     const val INSTANCE_ID = "_nextvm_instance_id"
     const val APK_PATH = "_nextvm_apk_path"
