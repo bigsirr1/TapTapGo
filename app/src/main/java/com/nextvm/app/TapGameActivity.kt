@@ -125,7 +125,6 @@ class TapGameActivity : ComponentActivity() {
             rowCount = 3
             columnCount = 3
             alignmentMode = GridLayout.ALIGN_BOUNDS
-            gravity = Gravity.CENTER
         }
 
         val screenWidth = resources.displayMetrics.widthPixels
