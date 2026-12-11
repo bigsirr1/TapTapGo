@@ -103,7 +103,19 @@ class ActivityManagerProxy(
 
         return try {
             when (methodName) {
-                inActivityLaunchFamily(methodName) -> handleStartActivity(method, args)
+                "startActivity",
+                "startActivityAsUser",
+                "startActivityAsCaller",
+                "startActivityWithFeature",
+                "startActivityAsUserWithFeature",
+                "startActivityWithConfig",
+                "startActivityAndWait",
+                "startActivities",
+                "startActivitiesAsUser",
+                "startActivitiesWithFeature",
+                "startVoiceActivity",
+                "startAssistantActivity",
+                "startNextMatchingActivity" -> handleStartActivity(method, args)
                 "startService" -> handleStartService(method, args)
                 "stopService" -> handleStopService(method, args)
                 "bindService" -> handleBindServiceCommon(method, args, callingPackageIndex = 6)
@@ -145,13 +157,6 @@ class ActivityManagerProxy(
             }
         }
     }
-
-    private fun inActivityLaunchFamily(methodName: String): Boolean =
-        methodName.startsWith("startActivity") ||
-            methodName.startsWith("startActivities") ||
-            methodName == "startVoiceActivity" ||
-            methodName == "startAssistantActivity" ||
-            methodName == "startNextMatchingActivity"
 
     /**
      * Handle startActivity — THE most critical interception.
